@@ -1,3 +1,10 @@
+from pathlib import Path
+import sys
+
+# Make the repository root importable when pytest chooses the tests directory
+# as its import root, as it does on GitHub Actions runners.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from customer_support_agent.core.settings import Settings
 from customer_support_agent.integrations.observability.langsmith_tracing import (
     LangSmithTracing,
