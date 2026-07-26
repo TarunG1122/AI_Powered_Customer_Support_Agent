@@ -21,6 +21,8 @@ services:
       timeout: 3s
       retries: 12
       start_period: 10s
+    networks:
+      - support-copilot
 
   dashboard:
     image: support-copilot:latest
@@ -31,17 +33,18 @@ services:
     env_file:
       - .env
     environment:
-      # `api` is a Compose-only DNS name.  Reaching the API through the host's
-      # published port also works if this container is recreated outside the
-      # default Compose network (as can happen during a host deployment).
-      - API_BASE_URL=http://host.docker.internal:8000
-    extra_hosts:
-      # Docker Desktop supplies this mapping automatically; Linux Docker (EC2)
-      # needs the host-gateway mapping explicitly.
-      - "host.docker.internal:host-gateway"
+      # Service-to-service calls stay on Docker's private network. This avoids
+      # routing through the host's published port, which EC2 can reject.
+      - API_BASE_URL=http://api:8000
     depends_on:
       api:
         condition: service_healthy
+    networks:
+      - support-copilot
     volumes:
       - ./data:/app/data
       - ./knowledge_base:/app/knowledge_base
+
+networks:
+  support-copilot:
+    driver: bridge
