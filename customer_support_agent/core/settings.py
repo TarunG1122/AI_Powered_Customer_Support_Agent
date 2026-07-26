@@ -48,6 +48,23 @@ class Settings(BaseSettings):
 
     dashboard_api_url: str = "http://localhost:8000"
 
+    # Observability. Tracing is deliberately opt-in because support tickets can
+    # contain personal data. The configured LangSmith client redacts common PII
+    # from traces before they are sent to the observability backend.
+    langsmith_tracing: bool = False
+    langsmith_api_key: str = ""
+    langsmith_project: str = "support-copilot"
+    langsmith_endpoint: str = "https://api.smith.langchain.com"
+    langsmith_workspace_id: str = ""
+
+    # AI safety. When enabled, ticket input and generated drafts are checked
+    # with OpenAI Moderation. A failed check is closed by default so an agent
+    # reviews the draft rather than an unchecked response being shown.
+    guardrails_enabled: bool = False
+    guardrails_fail_open: bool = False
+    guardrail_moderation_model: str = "omni-moderation-latest"
+    guardrail_request_timeout_seconds: float = 10.0
+
     def resolve(self, path: Path) -> Path:
         """Resolve relative paths against the project root."""
         return path if path.is_absolute() else self.workspace_dir / path
