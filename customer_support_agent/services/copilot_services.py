@@ -13,7 +13,9 @@ from customer_support_agent.core.settings import Settings
 from customer_support_agent.integrations.memory.mem0_store import (
     CustomerMemoryStore,
 )
+from customer_support_agent.integrations.observability.langsmith_tracing import LangSmithTracing
 from customer_support_agent.integrations.rag.chroma_kb import KnowledgeBaseService
+from customer_support_agent.integrations.safety.guardrails import GuardrailsService
 from customer_support_agent.integrations.tools.support_tools import get_support_tools
 
 
@@ -25,6 +27,8 @@ class SupportCopilot:
                 "OPENAI_API_KEY is missing. Add it in .env before generating drafts."
             )
         self._settings = settings
+        self.guardrails = GuardrailsService(settings=settings)
+        self.tracing = LangSmithTracing(settings=settings)
         self._llm = ChatOpenAI(
             model=settings.openai_model,
             api_key=settings.openai_api_key,
@@ -51,6 +55,14 @@ class SupportCopilot:
         query = f"{ticket['subject']}\n{ticket['description']}"
         customer_email = customer["email"]
 
+        input_guardrail = self.guardrails.check(query, stage="ticket input")
+        if not input_guardrail.allowed:
+            return self._withheld_draft(
+                ticket=ticket,
+                customer=customer,
+                input_guardrail=input_guardrail.as_dict(),
+            )
+
         memory_hits = self._search_memory_scopes(
             query=query,
             customer_email=customer_email,
@@ -62,23 +74,27 @@ class SupportCopilot:
         system_prompt = self._build_system_prompt(memory_hits=memory_hits, kb_hits=kb_hits)
         user_prompt = self._build_user_prompt(ticket=ticket, customer=customer)
 
-        agent_result = self._agent.invoke(
-            {
-                "messages": [
-                    SystemMessage(content=system_prompt),
-                    HumanMessage(content=user_prompt),
-                ]
-            },
-            config={
-                "configurable": {
-                    "thread_id": self._thread_id_for_ticket(ticket=ticket, customer=customer),
+        with self.tracing.context(
+            ticket_id=ticket.get("id"),
+            priority=ticket.get("priority"),
+        ):
+            agent_result = self._agent.invoke(
+                {
+                    "messages": [
+                        SystemMessage(content=system_prompt),
+                        HumanMessage(content=user_prompt),
+                    ]
                 },
-                # A support draft needs at most a few tool calls. Bounding the
-                # loop prevents a malformed tool cycle from holding the HTTP
-                # request open indefinitely.
-                "recursion_limit": 12,
-            },
-        )
+                config={
+                    "configurable": {
+                        "thread_id": self._thread_id_for_ticket(ticket=ticket, customer=customer),
+                    },
+                    # A support draft needs at most a few tool calls. Bounding the
+                    # loop prevents a malformed tool cycle from holding the HTTP
+                    # request open indefinitely.
+                    "recursion_limit": 12,
+                },
+            )
         draft_text, tool_calls = self._extract_agent_draft_and_tool_calls(agent_result)
         used_fallback = False
         if not draft_text:
@@ -108,11 +124,54 @@ class SupportCopilot:
                 "Primary tool-call response had empty content; fallback synthesis was used."
             )
         context_used["agent_runtime"] = "langchain_create_agent"
+        context_used["guardrails"] = {
+            "input": input_guardrail.as_dict(),
+        }
+        context_used["observability"] = {
+            "langsmith_tracing_enabled": self.tracing.enabled,
+        }
+
+        output_guardrail = self.guardrails.check(draft_text, stage="generated draft")
+        context_used["guardrails"]["output"] = output_guardrail.as_dict()
+        if not output_guardrail.allowed:
+            return {
+                "draft": self._human_review_message(),
+                "context_used": context_used,
+            }
 
         return {
             "draft": draft_text,
             "context_used": context_used,
         }
+
+    def _withheld_draft(
+        self,
+        ticket: dict[str, Any],
+        customer: dict[str, Any],
+        input_guardrail: dict[str, Any],
+    ) -> dict[str, Any]:
+        context_used = self._build_context(
+            ticket=ticket,
+            customer=customer,
+            memory_hits=[],
+            kb_hits=[],
+            tool_calls=[],
+        )
+        context_used["guardrails"] = {"input": input_guardrail}
+        context_used["observability"] = {
+            "langsmith_tracing_enabled": self.tracing.enabled,
+        }
+        return {
+            "draft": self._human_review_message(),
+            "context_used": context_used,
+        }
+
+    @staticmethod
+    def _human_review_message() -> str:
+        return (
+            "AI draft withheld: this ticket requires human review before a "
+            "customer response can be sent."
+        )
 
     def save_accepted_resolution(
         self,

@@ -195,6 +195,19 @@ def render_context(context: dict[str, Any] | None) -> None:
             for err in errors:
                 st.error(err)
 
+    guardrails = context.get("guardrails") or {}
+    flagged_stages = [
+        stage
+        for stage, result in guardrails.items()
+        if isinstance(result, dict) and not result.get("allowed", True)
+    ]
+    if flagged_stages:
+        st.warning(
+            "Guardrails require human review: " + ", ".join(flagged_stages) + "."
+        )
+        with st.expander("Guardrail Decision"):
+            st.json(guardrails)
+
 
 with st.sidebar:
     st.subheader("API Settings")
@@ -296,6 +309,13 @@ else:
             st.warning(
                 "Latest draft attempt failed. Check API key configuration and retry generation."
             )
+
+        guardrails = (draft_data.get("context_used") or {}).get("guardrails") or {}
+        if any(
+            isinstance(result, dict) and not result.get("allowed", True)
+            for result in guardrails.values()
+        ):
+            st.warning("This AI draft was withheld by guardrails and needs human review.")
 
         st.markdown("**Draft**")
         edited_content = st.text_area(
